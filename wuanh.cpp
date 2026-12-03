@@ -394,6 +394,7 @@ int DemSoSachCon(PTR_DanhMucSach head) {
     for (PTR_DanhMucSach p = head; p != nullptr; p = p->next) cnt++;
     return cnt;
 }
+
 void SinhMaSach(DauSach &b){
 	int soLuong;
 		cout << "Nhap so luong ban in can them cho dau sach: ";
@@ -451,6 +452,66 @@ void ThemDauSach(DS_DauSach *ds, DauSach b){
     ds->ds[pos] = pMoi;
     ds->n++;
     cout << "=> Them dau sach co thu tu thanh cong!\n";
+}
+
+void NhapDauSach(DS_DauSach *ds){
+	if (ds ->n >=MAXSACH){
+		cout<<"danh sach da day \n";
+		return;
+	}
+	
+	DauSach b;
+	b.dms = NULL;
+
+	do{
+		cout<<"Nhap ISBN: ";
+		getline(cin, b.ISBN);
+		if(b.ISBN.empty()){
+			cout<<"ISBN khong duoc de trong \n";
+		}
+		else if (TimDauSachTheoISBN(ds, b.ISBN)){
+			cout<<" ISBN da ton tai, vui long nhap ISBN khac, \n";
+			b.ISBN.clear();
+		}
+	}while(b.ISBN.empty());
+
+	do{
+		cout<<"nhap ten sach: ";
+		getline(cin,b.TenSach);
+		if (b.TenSach.empty()) cout<<"ten sach ko dc de trong \n";
+	}while(b.TenSach.empty());
+
+	do{
+		cout <<"nhap tac gia: ";
+		getline(cin,b.TacGia);
+		if (b.TacGia.empty()) cout<<"0 dc de trong \n";
+	}while(b.TacGia.empty());
+
+	do{
+		cout<<"nhap the loai: ";
+		getline(cin,b.TheLoai);
+		if(b.TheLoai.empty()) cout<<"0 dc de trong \n";
+	}while (b.TheLoai.empty());
+
+	cout << "Nhap so trang: ";
+	while (!(cin >> b.SoTrang) || b.SoTrang <= 0){
+		cout << "So trang phai la so nguyen duong. Nhap lai: ";
+		cin.clear();
+		cin.ignore(numeric_limits<streamsize>::max(), '\n');
+	}
+
+	cout << "Nhap nam xuat ban: ";
+	while (!(cin >> b.NamXuatBan) || b.NamXuatBan <= 0){
+		cout << "Nam xuat ban khong hop le. Nhap lai: ";
+		cin.clear();
+		cin.ignore(numeric_limits<streamsize>::max(), '\n');
+	}
+	cin.ignore(numeric_limits<streamsize>::max(), '\n');
+
+	SinhMaSach(b);
+	ThemDauSach(ds, b);
+
+
 }
 
 // ===================== CÂU D =====================
@@ -921,5 +982,28 @@ int main() {
 	PTR_DanhMucSach DMS = NULL;
 	PTR_MuonTra MT = NULL;
 	DS_DauSach DS;
+
+	ReadDauSach(&DS);
+	int chon;
+	do {
+		cout << "\n========== QUAN LY DAU SACH ==========" << endl;
+		cout << "1. Them dau sach moi" << endl;
+		cout << "2. In danh sach dau sach" << endl;
+		cout << "0. Thoat" << endl;
+		cout << "Nhap lua chon: ";
+		if (!(cin >> chon)) {
+			cin.clear();
+			cin.ignore(numeric_limits<streamsize>::max(), '\n');
+			cout << "Lua chon khong hop le!\n";
+			continue;
+		}
+		cin.ignore(numeric_limits<streamsize>::max(), '\n');
+		switch (chon) {
+			case 1: NhapDauSach(&DS); break;
+			case 2: InDS_DauSach(&DS); break;
+			case 0: cout << "Ket thuc chuong trinh.\n"; break;
+			default: cout << "Vui long chon 0, 1 hoac 2!\n";
+		}
+	} while (chon != 0);
 	return 0;
 }
