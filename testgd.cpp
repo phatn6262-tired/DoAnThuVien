@@ -208,12 +208,156 @@ void clearArea(int x, int y, int width, int height) {
     }
 }
 
+// ===================== DIEU KHIEN BANG CHUOT =====================
+#define EXTK(k) (256 + (k))      // phim mo rong (mui ten, F2, Insert...) = 256 + ma quet
+
+enum { INP_KEY = 0, INP_CLICK, INP_RCLICK, INP_WHEEL, INP_MOVE };
+
+struct Input {
+    int  type;    // INP_*
+    int  ch;      // INP_KEY: ma phim giong _getch()
+    bool ext;     // INP_KEY: true neu la phim mo rong (mui ten, F2, Insert, Delete...)
+    int  x, y;    // vi tri chuot (o ky tu) cho INP_CLICK / INP_RCLICK / INP_MOVE
+    int  wheel;   // INP_WHEEL: +1 cuon len, -1 cuon xuong
+};
+
+static DWORD g_oldInMode = 0;
+
+// Bat nhan su kien chuot, tat QuickEdit (che do boi den cua console chiem mat chuot).
+// Goi lai truoc moi lan cho su kien, vi system("cls") (cmd.exe) co the dat lai che do console.
+void EnableMouse() {
+    HANDLE h = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD mode = 0;
+    if (!GetConsoleMode(h, &mode)) return;
+    if (g_oldInMode == 0) g_oldInMode = mode;      // chi luu che do goc 1 lan
+    DWORD want = (mode | ENABLE_MOUSE_INPUT | ENABLE_EXTENDED_FLAGS) & ~ENABLE_QUICK_EDIT_MODE;
+    if (want != mode) SetConsoleMode(h, want);
+}
+
+void RestoreConsoleMode() {
+    if (g_oldInMode != 0) SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), g_oldInMode);
+}
+
+static int VkToScan(WORD vk) {
+    switch (vk) {
+        case VK_UP:     return KEY_UP;
+        case VK_DOWN:   return KEY_DOWN;
+        case VK_LEFT:   return KEY_LEFT;
+        case VK_RIGHT:  return KEY_RIGHT;
+        case VK_INSERT: return KEY_INSERT;
+        case VK_DELETE: return KEY_DELETE;
+        case VK_F2:     return KEY_F2;
+        case VK_F3:     return KEY_F3;
+        case VK_F5:     return KEY_F5;
+        case VK_F6:     return KEY_F6;
+    }
+    return 0;
+}
+
+// Cho 1 su kien tu ban phim hoac chuot. wantMove = true de nhan ca su kien di chuyen chuot.
+Input ReadInput(bool wantMove = false) {
+    HANDLE hIn = GetStdHandle(STD_INPUT_HANDLE);
+    INPUT_RECORD rec;
+    DWORD got = 0;
+    Input in;
+    memset(&in, 0, sizeof(in));
+    EnableMouse();
+    while (true) {
+        if (!ReadConsoleInput(hIn, &rec, 1, &got) || got == 0) {
+            // Khong doc duoc console (vd. stdin bi chuyen huong): quay ve _getch
+            in.type = INP_KEY;
+            in.ch = _getch();
+            in.ext = false;
+            if (in.ch == 0 || in.ch == 224) { in.ch = _getch(); in.ext = true; }
+            return in;
+        }
+        if (rec.EventType == KEY_EVENT) {
+            const KEY_EVENT_RECORD& k = rec.Event.KeyEvent;
+            if (!k.bKeyDown) continue;
+            unsigned char c = (unsigned char)k.uChar.AsciiChar;
+            if (c != 0) {
+                in.type = INP_KEY; in.ch = c; in.ext = false;
+                return in;
+            }
+            int sc = VkToScan(k.wVirtualKeyCode);
+            if (sc != 0) {
+                in.type = INP_KEY; in.ch = sc; in.ext = true;
+                return in;
+            }
+        } else if (rec.EventType == MOUSE_EVENT) {
+            const MOUSE_EVENT_RECORD& m = rec.Event.MouseEvent;
+            in.x = m.dwMousePosition.X;
+            in.y = m.dwMousePosition.Y;
+            if (m.dwEventFlags & MOUSE_WHEELED) {
+                in.type = INP_WHEEL;
+                in.wheel = ((short)HIWORD(m.dwButtonState) > 0) ? 1 : -1;
+                return in;
+            }
+            if (m.dwEventFlags & MOUSE_HWHEELED) continue;
+            if (m.dwEventFlags & MOUSE_MOVED) {
+                if (wantMove) { in.type = INP_MOVE; return in; }
+                continue;
+            }
+            // nhan chuot (ke ca co co DOUBLE_CLICK: tu nhan dien nhap doi o noi can)
+            if (m.dwButtonState & FROM_LEFT_1ST_BUTTON_PRESSED) { in.type = INP_CLICK;  return in; }
+            if (m.dwButtonState & RIGHTMOST_BUTTON_PRESSED)     { in.type = INP_RCLICK; return in; }
+        }
+    }
+}
+
+// Bo cac su kien chuot dang cho (tranh click "don" trong luc hien thong bao), giu lai phim bam
+void FlushMouseEvents() {
+    HANDLE h = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD n = 0;
+    MangDong<INPUT_RECORD> keep;
+    INPUT_RECORD rec;
+    DWORD got = 0;
+    while (GetNumberOfConsoleInputEvents(h, &n) && n > 0) {
+        if (!ReadConsoleInput(h, &rec, 1, &got) || got == 0) break;
+        if (rec.EventType == KEY_EVENT) keep.push_back(rec);
+    }
+    if (keep.size() > 0) {
+        DWORD w = 0;
+        WriteConsoleInput(h, &keep[0], (DWORD)keep.size(), &w);
+    }
+}
+
+// Thay cho _getch() o cac man hinh "Nhan phim bat ky": phim bam hoac click deu duoc
+void WaitAnyKey() {
+    DWORD t0 = GetTickCount();
+    while (true) {
+        Input in = ReadInput();
+        if (in.type == INP_KEY) return;
+        // bo qua click den ngay sau khi vao man hinh (vd. nhap doi tu man hinh truoc)
+        if ((in.type == INP_CLICK || in.type == INP_RCLICK) && GetTickCount() - t0 > 350) return;
+    }
+}
+
+// Doc 1 lua chon: phim bam hoac click vao cac doan chu (toks) tren dong nhac `line`
+// (dong duoc in tai cot x0, hang y). Chuot phai = ESC. Phim mo rong tra ve 0.
+int ReadChoice(const string& line, int x0, int y, const char* const toks[], const int keys[], int n) {
+    while (true) {
+        Input in = ReadInput();
+        if (in.type == INP_KEY) return in.ext ? 0 : in.ch;
+        if (in.type == INP_RCLICK) return KEY_ESC;
+        if (in.type == INP_CLICK && in.y == y) {
+            for (int i = 0; i < n; ++i) {
+                size_t p = line.find(toks[i]);
+                if (p == string::npos) continue;
+                int a = x0 + (int)p, b = a + (int)strlen(toks[i]);
+                if (in.x >= a && in.x < b) return keys[i];
+            }
+        }
+    }
+}
+
 void thongBao(const string& msg, int color, int ms = 1200) {
     clearArea(3, ROW_MSG, 100, 1);
     setColor(color, 0);
     gotoxy(3, ROW_MSG);
     cout << msg;
     Sleep(ms);
+    FlushMouseEvents();
     clearArea(3, ROW_MSG, 100, 1);
 }
 
@@ -752,6 +896,85 @@ void drawHints(int y, const Hint h[], int n) {
     }
 }
 
+// ===================== VUNG BAM CHUOT TREN MAN HINH BANG =====================
+// Nhan dien nhap doi: lan click thu 2 vao cung 1 dong trong 500ms
+struct DblClick {
+    int row = -1;
+    DWORD tick = 0;
+    bool hit(int r) {
+        DWORD t = GetTickCount();
+        bool d = (r == row && t - tick < 500);
+        row = d ? -1 : r;
+        tick = t;
+        return d;
+    }
+};
+
+// Cac nut mui ten / nhan trong drawNavigationGuide(104, 8) -> ma phim mo rong tuong ung (0 = khong trung)
+int navClick(int mx, int my) {
+    const int X = 104, Y = 8;
+    if (my == Y     && abs(mx - (X + 4)) <= 1) return KEY_UP;
+    if (my == Y + 4 && abs(mx - (X + 4)) <= 1) return KEY_DOWN;
+    if (my == Y + 2 && abs(mx - X) <= 1)       return KEY_LEFT;
+    if (my == Y + 2 && abs(mx - (X + 8)) <= 1) return KEY_RIGHT;
+    if (mx >= X - 2 && mx <= X + 9) {
+        if (my == Y + 6)  return KEY_UP;
+        if (my == Y + 8)  return KEY_DOWN;
+        if (my == Y + 10) return KEY_LEFT;
+        if (my == Y + 12) return KEY_RIGHT;
+    }
+    return 0;
+}
+
+// Thanh phim tat (drawHints): tra ve chi so muc duoc click, -1 neu khong. offset = vi tri trong muc.
+int hintAt(int y, const Hint h[], int n, int mx, int my, int* offset = nullptr) {
+    if (my != y) return -1;
+    int pos = 3;
+    for (int i = 0; i < n; ++i) {
+        int len = (int)strlen(h[i].key) + (int)strlen(h[i].text) + 6;
+        if (mx >= pos && mx < pos + len) { if (offset) *offset = mx - pos; return i; }
+        pos += len;
+    }
+    return -1;
+}
+
+// Dong (0..LINES_PER_PAGE-1) trong than bang bi click, -1 neu ngoai bang
+int bodyRowAt(int mx, int my, int x, int y0, const int w[], int n) {
+    int width = 1;
+    for (int c = 0; c < n; ++c) width += w[c] + 1;
+    if (mx < x || mx >= x + width) return -1;
+    int r = my - y0;
+    if (r < 0 || r >= LINES_PER_PAGE) return -1;
+    return r;
+}
+
+// Doi su kien chuot thanh phim tuong ung tren cac man hinh dang bang (bang 3,4 + than bang tu hang 7).
+// Tra ve false neu su kien chi doi dong dang chon / bi bo qua (vong lap chi can ve lai).
+bool TableInput(const Input& ev, const Hint h[], const int hk[], int nh, int hintY,
+                const int colW[], int nc, int itemsOnPage, int& curRow,
+                int& ch, bool& ext, DblClick* dbl) {
+    ch = 0; ext = false;
+    switch (ev.type) {
+        case INP_KEY:    ch = ev.ch; ext = ev.ext; return true;
+        case INP_WHEEL:  ext = true; ch = (ev.wheel > 0) ? KEY_UP : KEY_DOWN; return true;
+        case INP_RCLICK: ch = KEY_ESC; return true;
+        case INP_CLICK: {
+            int nav = navClick(ev.x, ev.y);
+            if (nav != 0) { ext = true; ch = nav; return true; }
+            int hi = hintAt(hintY, h, nh, ev.x, ev.y);
+            if (hi >= 0) { ext = (hk[hi] >= 256); ch = hk[hi] & 255; return true; }
+            int r = bodyRowAt(ev.x, ev.y, 3, 7, colW, nc);
+            if (r >= 0 && r < itemsOnPage) {
+                bool d = dbl ? dbl->hit(r) : false;
+                curRow = r;
+                if (d) { ch = KEY_ENTER; return true; }
+            }
+            return false;
+        }
+    }
+    return false;
+}
+
 void drawRow(int x, int y, const int w[], int n, const Row& cells, int fg, int bg) {
     gotoxy(x, y);
     setColor(14, bg); cout << '|';
@@ -876,10 +1099,22 @@ bool HoiYN(int x, int y, const string& msg) {
     clearArea(x, y, 95, 1);
     gotoxy(x, y);
     setColor(12, 0);
-    cout << msg << " (Y/N): ";
+    string prompt = msg + " (Y/N): ";
+    cout << prompt;
+    int bx = x + (int)prompt.size();       // hai nut bam bang chuot
+    setColor(0, 10); cout << " [Y] CO ";
+    setColor(15, 0); cout << " ";
+    setColor(0, 12); cout << " [N] KHONG ";
     setColor(15, 0);
-    int c = _getch();
-    return (c == 'y' || c == 'Y');
+    while (true) {
+        Input ev = ReadInput();
+        if (ev.type == INP_KEY) return !ev.ext && (ev.ch == 'y' || ev.ch == 'Y');
+        if (ev.type == INP_RCLICK) return false;
+        if (ev.type == INP_CLICK && ev.y == y) {
+            if (ev.x >= bx && ev.x < bx + 8) return true;
+            if (ev.x >= bx + 9 && ev.x < bx + 20) return false;
+        }
+    }
 }
 
 // Qua trang khi in danh sach dai
@@ -887,7 +1122,7 @@ void CheckPage(int& y, const char* title) {
     if (y >= 28) {
         gotoxy(5, 29); setColor(10, 0);
         cout << "Nhan phim bat ky de xem tiep...";
-        _getch();
+        WaitAnyKey();
         system("cls");
         drawBanner(20, 2, title);
         y = 5;
@@ -921,9 +1156,20 @@ void viewBang(const char* title, const string& subtitle, const int colW[], int n
         if (total == 0) { setColor(8, 0); gotoxy(X + 2, Y + 3); cout << "(Khong co du lieu)"; setColor(15, 0); }
         drawPageInfo(X, Y + LINES_PER_PAGE + 4, curPage, totalPages);
 
-        int ch = _getch();
-        if (ch == 0 || ch == 224) {
-            ch = _getch();
+        Input ev = ReadInput();
+        int ch = 0; bool ext = false;
+        if (ev.type == INP_KEY) { ch = ev.ch; ext = ev.ext; }
+        else if (ev.type == INP_WHEEL) { ext = true; ch = (ev.wheel > 0) ? KEY_LEFT : KEY_RIGHT; }
+        else if (ev.type == INP_RCLICK) { ch = KEY_ESC; }
+        else if (ev.type == INP_CLICK) {
+            int off = 0;
+            int hi = hintAt(21, h, 2, ev.x, ev.y, &off);
+            if (hi == 0) ch = KEY_ESC;
+            else if (hi == 1) { ext = true; ch = (off < 3) ? KEY_LEFT : KEY_RIGHT; }
+            else continue;
+        } else continue;
+
+        if (ext) {
             if (ch == KEY_LEFT && curPage > 1) curPage--;
             else if (ch == KEY_RIGHT && curPage < totalPages) curPage++;
         } else if (ch == KEY_ESC || ch == KEY_ENTER) {
@@ -974,7 +1220,7 @@ void InDS_DauSach(DS_DauSach *ds) {
         }
         if (theLoai.empty()) { gotoxy(5, y++); setColor(12, 0); cout << "(!) Chua co dau sach nao!"; }
         gotoxy(5, y); setColor(10, 0); cout << "Nhan phim bat ky de quay lai...";
-        _getch();
+        WaitAnyKey();
 }
 
 // [CAU E]: TIM THONG TIN SACH THEO TEN SACH
@@ -1008,7 +1254,7 @@ void TimSachTheoTen(DS_DauSach DS, PTR_DanhMucSach DMS, string TenSach) {
             gotoxy(5, y++); setColor(12, 0); cout << "(!) Khong tim thay sach nao phu hop!";
         }
         gotoxy(5, y + 1); setColor(10, 0); cout << "Nhan phim bat ky de quay lai...";
-        _getch();
+        WaitAnyKey();
 }
 
 // ===================== MAN HINH 1: QUAN LI DAU SACH (CAU C, D, E) =====================
@@ -1059,6 +1305,9 @@ void viewDauSach(DS_DauSach& DS) {
     };
 
     int curPage = 1, curRow = 0;
+    DblClick dbl;
+    const int hintKeys[] = { KEY_ESC, KEY_ENTER, EXTK(KEY_F2), EXTK(KEY_INSERT),
+                             EXTK(KEY_DELETE), EXTK(KEY_F3), EXTK(KEY_F5) };
     drawStatic();
 
     while (true) {
@@ -1074,9 +1323,10 @@ void viewDauSach(DS_DauSach& DS) {
         drawBody(3, 7, colW, nc, total, startIdx, LINES_PER_PAGE, (itemsOnPage > 0 ? curRow : -1), getRow);
         drawPageInfo(102, 22, curPage, totalPages);
 
-        int ch = _getch();
-        if (ch == 0 || ch == 224) {
-            ch = _getch();
+        Input ev = ReadInput();
+        int ch; bool ext;
+        if (!TableInput(ev, hints, hintKeys, 7, 19, colW, nc, itemsOnPage, curRow, ch, ext, &dbl)) continue;
+        if (ext) {
             switch (ch) {
                 case KEY_UP:
                     if (curRow > 0) curRow--;
@@ -1366,6 +1616,8 @@ void viewTheDocGia(PTR_TheDocGia& root) {
     };
 
     int curPage = 1, curRow = 0;
+    const int hintKeys[] = { KEY_ESC, EXTK(KEY_F2), EXTK(KEY_INSERT), EXTK(KEY_F3),
+                             EXTK(KEY_DELETE), EXTK(KEY_F5), EXTK(KEY_F6) };
     auto nhayToiMaThe = [&](int ma) {
         for (int i = 0; i < tong; ++i)
             if (arr[i]->MaThe == ma) { curPage = i / LINES_PER_PAGE + 1; curRow = i % LINES_PER_PAGE; break; }
@@ -1392,9 +1644,10 @@ void viewTheDocGia(PTR_TheDocGia& root) {
         drawBody(3, 7, colW, nc, total, startIdx, LINES_PER_PAGE, (itemsOnPage > 0 ? curRow : -1), getRow);
         drawPageInfo(102, 22, curPage, totalPages);
 
-        int ch = _getch();
-        if (ch == 0 || ch == 224) {
-            ch = _getch();
+        Input ev = ReadInput();
+        int ch; bool ext;
+        if (!TableInput(ev, hints, hintKeys, 7, 19, colW, nc, itemsOnPage, curRow, ch, ext, nullptr)) continue;
+        if (ext) {
             switch (ch) {
                 case KEY_UP:
                     if (curRow > 0) curRow--;
@@ -1522,7 +1775,7 @@ void LietKeSachMuon(int Mathe, PTR_TheDocGia &root, DS_DauSach DS) {
     gotoxy(5, 17); setColor(10, 0);
     cout << "Nhan phim bat ky de quay lai...";
     setColor(15, 0);
-    _getch();
+    WaitAnyKey();
 }
 
 // (them) NHAP MA THE VA TIM DOC GIA, tra ve nullptr neu huy / khong thay
@@ -1610,7 +1863,11 @@ void TraSach(PTR_TheDocGia &root, DS_DauSach &DS) {
         gotoxy(5, 19); setColor(14, 0);
         cout << "Hinh thuc: [1] Tra binh thuong   [2] Lam mat sach   [ESC] Huy: ";
         setColor(15, 0);
-        int ht = _getch();
+        // click duoc vao tung lua chon tren dong nhac phia tren
+        const string linePrompt = "Hinh thuc: [1] Tra binh thuong   [2] Lam mat sach   [ESC] Huy: ";
+        const char* const toks[] = { "[1] Tra binh thuong", "[2] Lam mat sach", "[ESC] Huy" };
+        const int toksKey[] = { '1', '2', KEY_ESC };
+        int ht = ReadChoice(linePrompt, 5, 19, toks, toksKey, 3);
         if (ht != '1' && ht != '2') continue;
 
         curMT->data.NgayTra = LayNgayHienTai();
@@ -1638,7 +1895,19 @@ void viewMuonTra(PTR_TheDocGia &root, DS_DauSach &DS) {
         gotoxy(5, 13); cout << "[ESC] Quay lai";
         setColor(15, 0);
 
-        int opt = _getch();
+        int opt = 0;
+        while (opt == 0) {
+            Input ev = ReadInput();
+            if (ev.type == INP_KEY) opt = ev.ext ? -1 : ev.ch;
+            else if (ev.type == INP_RCLICK) opt = KEY_ESC;
+            else if (ev.type == INP_CLICK && ev.x >= 5) {
+                if (ev.y == 5 && ev.x < 5 + 13) opt = '1';
+                else if (ev.y == 7 && ev.x < 5 + 12) opt = '2';
+                else if (ev.y == 9 && ev.x < 5 + 38) opt = '3';
+                else if (ev.y == 11 && ev.x < 5 + 32) opt = '4';
+                else if (ev.y == 13 && ev.x < 5 + 14) opt = KEY_ESC;
+            }
+        }
         if (opt == KEY_ESC) return;
         if (opt == '1') MuonSach(root, DS);
         else if (opt == '2') TraSach(root, DS);
@@ -1851,6 +2120,7 @@ void KhoiTaoDuLieuMau(DS_DauSach& DS, PTR_TheDocGia& root) {
 // ===================== MENU CHINH THANH SANG HIGHLIGHT =====================
 int main() {
     system("mode con: cols=120 lines=35");
+    EnableMouse();
     srand(static_cast<unsigned int>(time(nullptr)));
 
     DS_DauSach DS;
@@ -1896,6 +2166,9 @@ int main() {
         system("cls");
         drawBanner(40, 4, "HE THONG QUAN LY THU VIEN (DE TAI 3)");
         for (int i = 0; i < numItems; ++i) veMotDongMenu(i);
+        setColor(8, 0);
+        gotoxy(42, 22);
+        cout << "Dung mui ten + Enter, hoac di chuot va click de chon";
         setColor(15, 0);
     };
 
@@ -1904,20 +2177,31 @@ int main() {
 
     while (running) {
         showCursor(false);
-        int ch = _getch();
-        if (ch == 0 || ch == 224) {
-            ch = _getch();
-            int oldChoice = curChoice;
-            if (ch == KEY_UP) {
-                curChoice = (curChoice - 1 + numItems) % numItems;
-            } else if (ch == KEY_DOWN) {
-                curChoice = (curChoice + 1) % numItems;
+        Input ev = ReadInput(true);
+        int ch = 0; bool ext = false;
+        int oldChoice = curChoice;
+        if (ev.type == INP_KEY) { ch = ev.ch; ext = ev.ext; }
+        else if (ev.type == INP_WHEEL) { ext = true; ch = (ev.wheel > 0) ? KEY_UP : KEY_DOWN; }
+        else if (ev.type == INP_MOVE || ev.type == INP_CLICK) {
+            // re chuot len muc nao thi sang muc do, click de mo
+            for (int i = 0; i < numItems; ++i) {
+                if (ev.y == 8 + i * 2 && ev.x >= 42 && ev.x < 42 + 5 + (int)strlen(menuItems[i]) + 1) {
+                    curChoice = i;
+                    if (ev.type == INP_CLICK) ch = KEY_ENTER;
+                    break;
+                }
             }
-            if (oldChoice != curChoice) {
-                veMotDongMenu(oldChoice);
-                veMotDongMenu(curChoice);
-            }
-        } else if (ch == KEY_ENTER) {
+        }
+        if (ext) {
+            if (ch == KEY_UP) curChoice = (curChoice - 1 + numItems) % numItems;
+            else if (ch == KEY_DOWN) curChoice = (curChoice + 1) % numItems;
+        }
+        if (oldChoice != curChoice) {
+            veMotDongMenu(oldChoice);
+            veMotDongMenu(curChoice);
+        }
+
+        if (!ext && ch == KEY_ENTER) {
             switch (curChoice) {
                 case 0: viewDauSach(DS); veLaiMenuChinh(); break;
                 case 1: viewTheDocGia(root); veLaiMenuChinh(); break;
@@ -1931,6 +2215,7 @@ int main() {
                     if (ok1 && ok2) { setColor(10, 0); cout << "DA LUU DU LIEU VAO FILE THANH CONG!"; }
                     else            { setColor(12, 0); cout << "(!) LOI: KHONG GHI DUOC FILE!"; }
                     Sleep(1200);
+                    FlushMouseEvents();
                     veLaiMenuChinh();
                     break;
                 }
@@ -1944,8 +2229,11 @@ int main() {
             gotoxy(20, 24);
             clearArea(20, 24, 100, 1);
             setColor(14, 0);
-            cout << "Luu truoc khi thoat? [Y] Luu & thoat  [N] Khong luu  [Khac] O lai";
-            int c = _getch();
+            const string quitMsg = "Luu truoc khi thoat? [Y] Luu & thoat  [N] Khong luu  [Khac] O lai";
+            cout << quitMsg;
+            const char* const qToks[] = { "[Y] Luu & thoat", "[N] Khong luu", "[Khac] O lai" };
+            const int qKeys[] = { 'Y', 'N', ' ' };
+            int c = ReadChoice(quitMsg, 20, 24, qToks, qKeys, 3);
             if (c == 'y' || c == 'Y') {
                 SaveDauSach(DS);
                 SaveTheDocGia(root);
@@ -1965,5 +2253,6 @@ int main() {
     setColor(10, 0);
     cout << "\nDa thu hoi bo nho. Tam biet!\n";
     setColor(15, 0);
+    RestoreConsoleMode();
     return 0;
 }

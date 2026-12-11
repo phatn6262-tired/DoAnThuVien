@@ -175,7 +175,6 @@ typedef DS_TheDocGia *PTR_TheDocGia;
 PTR_TheDocGia TimMaThe(PTR_TheDocGia &root, int MaThe) {
 	if (root == NULL) return NULL;
 	if (MaThe == root->data.MaThe) return root;
-
 	if (MaThe < root->data.MaThe) return TimMaThe(root->left, MaThe);
 	else return TimMaThe(root->right, MaThe);
 }
